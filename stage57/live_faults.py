@@ -193,17 +193,18 @@ async def run(output: Path) -> None:
     authority_key, health_key = secrets.token_bytes(32), secrets.token_bytes(32)
     processes, cases = [], []
 
-    async def record(name, node, peer, expected, ticket=None):
+    async def record(name, node, peer, expected, ticket=None, ticket_tag=""):
         challenge = Challenge(node.scope, secrets.token_hex(16), time.time())
         health, findings = await collect(node, peer, challenge, authority_key)
         decision = diagnose(
             findings, challenge, health, signature(health, health_key),
             health_key=health_key, authority_key=authority_key, now=time.time(),
-            maintenance=ticket, maintenance_tag=signature(ticket, authority_key) if ticket else "",
+            maintenance=ticket, maintenance_tag=ticket_tag,
         )
         case = {
             "case": name, "expected": expected, "observation": asdict(health),
             "legacy_findings": findings, "decision": asdict(decision),
+            "maintenance": asdict(ticket) if ticket else None,
             "pass": [decision.verdict, decision.fault] == expected,
         }
         cases.append(case)
@@ -240,10 +241,15 @@ async def run(output: Path) -> None:
         test.process.wait(timeout=10)
         await record("unplanned_nssf_exit", test, peer, ["technical_fault", "nf_process_exit"])
 
-        ticket = Maintenance(planned.scope, time.time(), time.time() + 30)
+        maintenance_start = time.time()
+        ticket = Maintenance(planned.scope, maintenance_start, maintenance_start + 30)
+        ticket_tag = signature(ticket, authority_key)
         planned.process.terminate()
         planned.process.wait(timeout=10)
-        await record("authorized_nssf_stop", planned, peer, ["authorized_maintenance", "nf_process_exit"], ticket)
+        await record(
+            "authorized_nssf_stop", planned, peer,
+            ["authorized_maintenance", "nf_process_exit"], ticket, ticket_tag,
+        )
     finally:
         core.terminate(processes)
         for proc in processes:
