@@ -1,0 +1,81 @@
+name: Expanded Open5GS NFProfile experiment
+
+on:
+  push:
+    branches: [experiment/nfprofile-open5gs-expanded]
+    paths:
+      - "stage58/**"
+      - ".github/workflows/nfprofile-expanded-open5gs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: expanded-open5gs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    name: Open5GS seed ${{ matrix.seed }} (${{ matrix.nodes }} NSSF, ${{ matrix.rate }} rps)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 58041, nodes: 4, rate: 12}
+          - {seed: 58042, nodes: 4, rate: 32}
+          - {seed: 58081, nodes: 8, rate: 12}
+          - {seed: 58082, nodes: 8, rate: 32}
+          - {seed: 58161, nodes: 16, rate: 12}
+          - {seed: 58162, nodes: 16, rate: 32}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check frozen diagnostic model
+        run: |
+          python3 -m unittest discover -s stage57 -v
+          python3 -m compileall -q stage58
+          git show 882b23cb5d63cbbb6f960b486d6bf510bec455b9:stage57/diagnosis.py | cmp - stage57/diagnosis.py
+      - name: Build Open5GS 2.7.6
+        run: docker build -f stage53/Dockerfile -t open5gs-expanded .
+      - name: Run the expanded live experiment
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/source_commit.txt
+          docker run --rm --network none open5gs-expanded git -C /src/open5gs rev-parse HEAD > evidence/open5gs_commit.txt
+          docker run --rm --network none \
+            -v "$PWD:/repo:ro" -v "$PWD/evidence:/evidence" -w /repo \
+            open5gs-expanded python3 -m stage58.experiment \
+              --seed ${{ matrix.seed }} --nodes ${{ matrix.nodes }} --rate ${{ matrix.rate }} --out /evidence/live
+          cat evidence/live/run.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: expanded-open5gs-${{ matrix.seed }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 90
+
+  report:
+    needs: live
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: expanded-open5gs-*
+          path: evidence
+      - name: Score all six live runs
+        run: |
+          python3 -m stage58.score --input evidence --output report/summary.json
+          cat report/summary.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nfprofile-expanded-summary
+          path: report/
+          retention-days: 90
