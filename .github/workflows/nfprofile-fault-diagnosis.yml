@@ -1,0 +1,46 @@
+name: Open5GS NFProfile fault diagnosis
+
+on:
+  push:
+    branches: [experiment/nfprofile-fault-diagnosis]
+    paths:
+      - "stage57/**"
+      - ".github/workflows/nfprofile-fault-diagnosis.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Open5GS replicate ${{ matrix.replicate }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        replicate: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run diagnostic unit tests
+        run: python3 -m unittest discover -s stage57 -v
+      - name: Build Open5GS 2.7.6
+        run: docker build -f stage53/Dockerfile -t open5gs-fault-lab .
+      - name: Observe live Open5GS interruptions and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/source_commit.txt
+          docker run --rm --network none open5gs-fault-lab git -C /src/open5gs rev-parse HEAD > evidence/open5gs_commit.txt
+          docker run --rm --network none \
+            -v "$PWD:/repo:ro" -v "$PWD/evidence:/evidence" -w /repo \
+            open5gs-fault-lab python3 -m stage57.live_faults --out /evidence/live
+          cat evidence/live/summary.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nfprofile-fault-diagnosis-${{ matrix.replicate }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 90
